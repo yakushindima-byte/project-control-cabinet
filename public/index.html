@@ -187,7 +187,10 @@ table.t{border-collapse:separate;border-spacing:0;font-size:var(--fs-s);table-la
 .t td.act{white-space:nowrap;padding:0}
 .t .dup{border:0;background:none;color:var(--muted);cursor:pointer;width:22px;height:28px;font-size:13px;padding:0}
 .t .dup:hover{color:var(--accent)}
-.addrow{margin-top:8px}
+.addrow{margin-top:8px}.addrow.inl{display:flex;gap:8px;flex-wrap:wrap}.addrow.inl .btn{flex:1}
+.imp{margin-top:10px}.imp textarea{width:100%;min-height:150px;border:1px solid var(--inputLine);background:var(--inputBg);border-radius:6px;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre;overflow:auto;box-sizing:border-box;color:var(--ink)}
+.imp .imp-prev{font-size:13px;margin:8px 0}.imp .imp-prev ul{margin:4px 0 0;padding-left:18px;color:var(--warnInk);font-size:12.5px}.imp .imp-prev .ok{color:var(--goodInk);font-weight:600}
+.imp .imp-cols{font-size:12px;color:var(--muted);margin-top:4px}.imp label.chk{display:flex;gap:6px;align-items:center;font-size:13px;margin:6px 0}
 .neg{color:var(--badInk);font-weight:600}
 .pos{color:var(--goodInk);font-weight:600}
 .pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap;line-height:1.5}
@@ -826,7 +829,7 @@ let queue = [], sending = false;
 function send(ops){ if(!CAB){ save(); return; } queue.push(...ops); flush(); }
 async function flush(){
   if(sending || !queue.length) return;
-  sending = true; const ops = queue.splice(0);
+  sending = true; const ops = queue.splice(0, 400);
   try{ const r = await api("POST","/api/ops",{ops}); const mine = r.prev===VER; VER = r.version; if(!mine) await reload(true); }
   catch(e){ toast(e.message || "Не удалось сохранить"); try{ await reload(true); }catch(_){} }
   sending = false; if(queue.length) flush();
@@ -994,10 +997,82 @@ function table(o){
   h += "</tbody></table></div>";
   const shown = Math.min(lim, idx.length);
   if(idx.length > shown) h += `<div class="more">Показано ${shown} из ${idx.length}. <button class="btn sm" data-more="${o.id}" type="button">Показать ещё ${Math.min(LIMIT, idx.length-shown)}</button><button class="btn sm ghost" data-more="${o.id}" data-all="1" type="button">Показать все</button></div>`;
-  if(o.add) h += `<button class="btn sm addrow" data-add="${o.arr}" data-tid="${o.id}" type="button">+ Добавить строку</button>`;
+  if(o.add) h += `<div class="addrow inl"><button class="btn sm" data-add="${o.arr}" data-tid="${o.id}" type="button">+ Добавить строку</button>${IMP_ARR.includes(o.arr) ? `<button class="btn sm ghost" data-imp="${o.id}" type="button">Вставить строки из Excel</button>` : ""}</div>`;
+  if(o.add && IMP.tid === o.id) h += impPanel(o);
   return h;
 }
 /* карточка строки: все поля одной строки столбиком — основной способ ввода на телефоне */
+/* ---------- вставка строк из Excel: скопированный диапазон (с заголовками или без) → новые строки листа */
+const IMP_ARR = ["projects","budget","payments","purchases","repl","stages","works"];
+const IMP = {tid:"", text:"", del:false, res:null};
+const LISTOF = {exec:"exec", unit:"units", sys:"systems", cost:"cost", stage:"stages", pm:"pms", delay:"delays", reason:"reasons", contr:"contr"};
+const normH = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[,₽%]/g, "").replace(/\s+/g, " ").trim();
+function impDate(v){
+  v = String(v).trim(); let m;
+  if((m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  if((m = v.match(/^(\d{1,2})[./](\d{1,2})[./](\d{2,4})$/))){ const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
+  if(/^\d{5}$/.test(v)) return ds(+v - 25569);   // число дней Excel
+  return null;
+}
+function impParse(o){
+  const lines = IMP.text.replace(/\r/g, "").split("\n").map(l => l.split("\t")).filter(r => r.some(c => c.trim()));
+  const cols = o.cols.filter(c => !c.calc), res = {rows:[], err:[], warn:[], map:[], lists:{}, n:lines.length};
+  if(!lines.length) return res;
+  const hi = lines[0].map(h => cols.findIndex(c => normH(c.h) === normH(h)));
+  const byHead = hi.filter(x => x >= 0).length >= 2;
+  const map = byHead ? hi : lines[0].map((_, j) => j < cols.length ? j : -1);
+  res.map = map.map(x => x >= 0 ? cols[x] : null);
+  const codes = new Set(S.projects.map(p => p.code).filter(Boolean)), sids = new Set(S.stages.map(x => x.id).filter(Boolean));
+  const data = byHead ? lines.slice(1) : lines;
+  data.forEach((cells, n) => { const line = n + (byHead ? 2 : 1), row = {}; let bad = "";
+    cells.forEach((raw, j) => { const c = res.map[j], v = String(raw).trim(); if(!c || v === "") return;
+      if(c.t === "date"){ const d = impDate(v); if(d) row[c.k] = d; else bad = bad || `«${c.h}»: не дата «${v}»`; return; }
+      if(["money","num","pct"].includes(c.t)){ const x = parseVal(c.t, v); if(x === "") bad = bad || `«${c.h}»: не число «${v}»`; else row[c.k] = x; return; }
+      if(c.t === "sel" && c.o === "vat"){ row[c.k] = parseVal("vat", v.replace("%", "")); return; }
+      row[c.k] = v;
+      if((c.t === "sel" || c.t === "combo") && typeof c.o === "string" && LISTOF[c.o] && !S.lists[LISTOF[c.o]].includes(v)) (res.lists[LISTOF[c.o]] = res.lists[LISTOF[c.o]] || new Set()).add(v); });
+    if(!Object.keys(row).length) return;
+    if(o.arr !== "projects" && row.proj !== undefined && !codes.has(row.proj)){   // вместо кода можно указать название объекта или город из него
+      const v = normH(row.proj), hit = S.projects.filter(p => p.code && p.name && (normH(p.name).includes(v) || v.includes(normH(p.name))));
+      if(hit.length === 1) row.proj = hit[0].code;
+      else bad = bad || (hit.length ? `«${row.proj}» подходит к нескольким объектам (${hit.map(p => p.code).join(", ")}) — укажите код` : `объект «${row.proj}» не найден на листе «Проекты» ни по коду, ни по названию`); }
+    if(bad){ res.err.push(`строка ${line}: ${bad}`); return; }
+    res.rows.push(row); });
+  if(o.arr === "works"){ const miss = [...new Set(res.rows.map(r => r.sid).filter(x => x && !sids.has(x)))]; if(miss.length) res.warn.push(`этапов ППР ${miss.slice(0, 5).join(", ")}${miss.length > 5 ? "…" : ""} пока нет на листе «ППР» — вставьте сначала ППР, иначе работы не привяжутся к этапам`); }
+  if(o.arr === "stages" || o.arr === "works"){ const k = "id", have = new Set(IMP.del ? [] : arrOf(o.arr).map(r => r[k]).filter(Boolean)), dup = res.rows.map(r => r[k]).filter(x => x && have.has(x)); if(dup.length) res.warn.push(`ID ${[...new Set(dup)].slice(0, 5).join(", ")}${dup.length > 5 ? "…" : ""} уже есть на листе — получатся дубли`); }
+  return res;
+}
+function impPrev(o){
+  const r = IMP.res = impParse(o);
+  if(!r.n) return `<p class="note" style="margin:0">Скопируйте в Excel диапазон вместе со строкой заголовков и вставьте сюда (Ctrl+V). Колонки сопоставятся по названиям, лишние пропустятся.</p>`;
+  const used = r.map.filter(Boolean).map(c => c.h), L = Object.entries(r.lists);
+  const delN = IMP.del ? impDelRows(o).length : 0;
+  return `<div><span class="ok">Готово к добавлению: ${r.rows.length}</span>${r.err.length ? ` · <span class="neg">с ошибками и не будут добавлены: ${r.err.length}</span>` : ""}${IMP.del ? ` · <span class="neg">будут удалены текущие строки: ${delN}</span>` : ""}</div>
+    <div class="imp-cols">Колонки: ${used.length ? used.map(esc).join(" · ") : "не распознаны"}</div>
+    ${L.length ? `<div class="imp-cols">В справочники добавятся: ${L.map(([l, set]) => `${esc(LISTL[l] || l)} — ${[...set].map(esc).join(", ")}`).join("; ")}</div>` : ""}
+    ${r.err.length || r.warn.length ? `<ul>${[...r.warn, ...r.err.slice(0, 8)].map(x => `<li>${esc(x)}</li>`).join("")}${r.err.length > 8 ? `<li>…и ещё ${r.err.length - 8}</li>` : ""}</ul>` : ""}`;
+}
+function impDelRows(o){ const pr = ui.proj[o.id] || ""; return arrOf(o.arr).filter(r => !pr || r.proj === pr || r.code === pr); }
+function impPanel(o){
+  const pr = ui.proj[o.id] || "";
+  return `<section class="card imp" id="impbox"><h2 class="sec-h">Вставка строк из Excel — ${esc((SH[cur] || {}).t || "")}<span class="rt"><button type="button" class="btn sm ghost" data-impclose="1">Закрыть</button></span></h2>
+    <textarea data-impta="${o.id}" placeholder="Вставьте сюда строки из Excel (Ctrl+V)" spellcheck="false">${esc(IMP.text)}</textarea>
+    <label class="chk"><input type="checkbox" data-impdel="${o.id}"${IMP.del ? " checked" : ""}> Сначала удалить текущие строки листа${pr ? ` по объекту ${esc(pr)}` : " (все объекты)"}</label>
+    <div class="imp-prev" id="impprev">${impPrev(o)}</div>
+    <div class="inl"><button type="button" class="btn pri" data-impgo="${o.id}">Добавить строки</button><span class="note" style="margin:0">Строки появятся в конце листа. Всё попадёт в «Историю изменений».</span></div></section>`;
+}
+function impGo(o, btn){
+  const r = impParse(o); IMP.res = r;
+  if(!r.rows.length){ toast("Нет строк для добавления"); return; }
+  const dels = IMP.del ? impDelRows(o) : [];
+  if(dels.length && !confirm2(btn, `Удалить ${dels.length} строк и добавить ${r.rows.length}? Нажмите ещё раз`)) return;
+  const arr = arrOf(o.arr), ops = [];
+  dels.forEach(x => { arr.splice(arr.indexOf(x), 1); ops.push({t:"del", a:o.arr, id:x._id}); });
+  Object.entries(r.lists).forEach(([l, set]) => set.forEach(v => { if(!S.lists[l].includes(v)){ S.lists[l].push(v); ops.push({t:"list", l, v}); } }));
+  r.rows.forEach(x => { const row = {_id:rid(), ...x}; arr.push(row); ops.push({t:"add", a:o.arr, row, at:"end"}); });
+  send(ops); IMP.tid = ""; IMP.text = ""; IMP.del = false; IMP.res = null;
+  afterEdit(`Добавлено строк: ${r.rows.length}${dels.length ? `, удалено: ${dels.length}` : ""}${r.err.length ? `. Пропущено с ошибками: ${r.err.length}` : ""}`);
+}
 function openCard(id, i){ const o = TABLES[id]; if(!o || !o.rows[i]) return; ui.card = {id, rid:o.rows[i]._id}; renderCard(); }
 function closeCard(){ ui.card = null; renderCard(); }
 function renderCard(){
@@ -2099,6 +2174,8 @@ document.addEventListener("submit", e => {
   if(f.id==="redeemForm"){ const code = document.getElementById("redeemCode").value; api("POST","/api/redeem",{code}).then(async r => { ME = await api("GET","/api/me"); await reload(); toast(`Доступ продлён на ${r.days} дн.`); }).catch(err => toast(err.message)); return; }
   if(f.id==="pwForm"){ api("POST","/api/password",{old:document.getElementById("pwOld").value, password:document.getElementById("pwNew").value}).then(()=>{ f.reset(); toast("Пароль изменён"); }).catch(err=>toast(err.message)); return; }
 });
+let impT; document.addEventListener("input", e => { const el = e.target; if(el.dataset && el.dataset.impta){ IMP.text = el.value; clearTimeout(impT); impT = setTimeout(() => { const o = TABLES[el.dataset.impta], b = document.getElementById("impprev"); if(o && b) b.innerHTML = impPrev(o); }, 150); } });
+document.addEventListener("change", e => { const el = e.target; if(el.dataset && el.dataset.impdel){ IMP.del = el.checked; const o = TABLES[el.dataset.impdel], b = document.getElementById("impprev"); if(o && b) b.innerHTML = impPrev(o); } });
 let qT; document.addEventListener("input", e => { const el = e.target; if(el.dataset.ui==="q"){ clearTimeout(qT); qT = setTimeout(()=>{ ui.q[el.dataset.id] = el.value; ui.pin = {}; render(true); }, 220); } });
 /* Enter — на строку ниже в том же столбце, Shift+Enter — выше; Esc закрывает карточку */
 document.addEventListener("keydown", e => {
@@ -2128,6 +2205,11 @@ document.addEventListener("click", e => {
     document.body.classList.add("prep"); const done = () => { document.body.classList.remove("prep"); box.innerHTML = ""; removeEventListener("afterprint", done); };
     addEventListener("afterprint", done); setTimeout(() => window.print(), 50); return; }
   if(e.target.closest("[data-xlsx]")){ try{ exportXlsx(); }catch(err){ console.error(err); toast("Не получилось собрать файл"); } return; }
+  const imp = e.target.closest("[data-imp],[data-impclose],[data-impgo]");
+  if(imp){ if(RO) return; const d = imp.dataset;
+    if(d.imp){ IMP.tid = IMP.tid === d.imp ? "" : d.imp; IMP.text = ""; IMP.del = false; render(true); const b = document.getElementById("impbox"); if(b){ b.scrollIntoView({behavior:"smooth", block:"center"}); const t = b.querySelector("textarea"); if(t) t.focus({preventScroll:true}); } return; }
+    if(d.impclose){ IMP.tid = ""; IMP.text = ""; render(true); return; }
+    if(d.impgo){ const o = TABLES[d.impgo]; if(o) impGo(o, imp); return; } }
   const pf = e.target.closest("[data-pf]");
   if(pf){ const [t = "", a = "", k = "", c = ""] = pf.dataset.pf.split("|"); Object.assign(ui.f, {paymentstype:t, paymentsart:a, paymentskind:k, paymentsctrl:c}); ui.pin = {}; delete ui.limit.payments; render(true);
     if(pf.dataset.pf){ const t2 = document.querySelector('[data-tw="payments"]'); if(t2) t2.scrollIntoView({behavior:"smooth", block:"start"}); } return; }
