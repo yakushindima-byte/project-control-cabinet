@@ -275,6 +275,10 @@ table.t{border-collapse:separate;border-spacing:0;font-size:var(--fs-s);table-la
 .gs .gs-form input.n{text-align:right;min-width:140px}.gs .gs-form input[disabled]{background:var(--neutral);color:var(--ink)}
 .gs .gs-paid{font-size:13px;padding-bottom:6px}.gs .gs-paid b{color:var(--ink)}
 .t.creg td{cursor:pointer}.t.creg tr.sel td{background:var(--accentSoft)!important;font-weight:600}
+.psv{margin-bottom:14px}.psv-t td.go{cursor:pointer}.psv-t td.go:hover{text-decoration:underline}.psv-t tr.sel td{background:var(--accentSoft)!important;font-weight:600}
+.psv-t td.wrn{color:var(--warnInk);font-weight:600}.psv-bar{margin:0 0 10px}
+.gs-sp{max-width:760px}.gs-sp td:first-child{width:34px;text-align:center}.gs-sp td:nth-child(2){width:auto}.gs-sp td:nth-child(3){width:170px}.gs-sp td:nth-child(4){width:90px;text-align:right}
+.gs-sp tr.off td{color:var(--muted)}.gs-sp tfoot .btn{margin-right:6px}
 .t.creg td.wrn{color:var(--warnInk);font-weight:600}
 .ck{display:inline-block;font-size:11px;font-weight:700;padding:1px 8px;border-radius:9px}.ck.in{background:var(--good);color:var(--goodInk)}.ck.out{background:var(--warn);color:var(--warnInk)}
 .gs-h{font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin:14px 0 6px}
@@ -849,7 +853,7 @@ const LIMIT = 150;            // строк за раз — чтобы боль�
 const MOBLIST = false;   // на телефоне — полные таблицы, как на компьютере (список с карточкой отключён)
 const isMob = () => innerWidth < 720;
 const isAuto = (c, i) => !!(c.auto && c.auto(i));
-const cellVal = (o, c, i) => c.calc ? c.calc(i) : isAuto(c, i) ? c.av(i) : o.rows[i][c.k];
+const cellVal = (o, c, i) => { if(c.calc) return c.calc(i); if(isAuto(c, i)) return c.av(i); const v = o.rows[i][c.k]; return (c.ph && (v===undefined||v===null||v==="")) ? c.ph(i) : v; };
 const fmtA = (c, v) => fmtCell(c.at ? Object.assign({}, c, {t:c.at}) : c, v);
 function fmtRaw(c, v){
   if(v===null||v===undefined||v==="") return "";
@@ -864,13 +868,17 @@ const OPTS = {
   vat: () => [0.22,0.2,0.1,0,"Без НДС"], works: () => S.works.filter(w=>w.id).map(w=>w.id), repl: () => S.repl.filter(z=>z.id).map(z=>z.id),
   stages: () => S.stages.filter(s=>s.id).map(s=>s.id),
 };
+/* вид платежа: задаётся вручную или угадывается по назначению */
+const KINDS = ["Аванс","Промежуточный","Окончательный"];
+const kindGuess = t => /аванс|предоплат/i.test(t||"") ? "Аванс" : /окончат|финальн|итогов/i.test(t||"") ? "Окончательный" : "";
+const kindOf = p => p.kind || kindGuess(p.what);
 function cellIn(arr, i, c, v){
   const a = `data-a="${arr}" data-i="${i}" data-k="${c.k}" data-t="${c.t||"text"}"`;
   const dis = RO || (c.dis && c.dis(i)) ? " disabled" : "";
   if(c.t==="sel"){
     const ops = (typeof c.o==="function" ? c.o() : OPTS[c.o]()).slice();
     const has = v===undefined||v===null||v==="" || ops.some(o=>o==v);
-    let h = `<select ${a}${dis} aria-label="${esc(c.h)}"><option value=""></option>`;
+    let h = `<select ${a}${dis} aria-label="${esc(c.h)}"><option value="">${c.ph ? esc(c.ph(i)||"") : ""}</option>`;
     if(!has) h += `<option selected>${esc(v)}</option>`;
     ops.forEach(o => h += `<option value="${esc(o)}"${o==v?" selected":""}>${esc(c.o==="vat"?vatL(o):o)}</option>`);
     return h + "</select>";
@@ -1118,18 +1126,57 @@ V.payments = () => {
     {h:"Плановая дата",k:"date",t:"date",w:122}, {h:"Тип операции",k:"type",t:"sel",o:()=>["Поступление","Расход"],w:115},
     {h:"Проект",k:"proj",t:"sel",o:"proj",w:80}, {h:"Объект",k:"obj",calc:i=>R.pay[i].obj,w:160},
     {h:"Контрагент",k:"contr",t:"combo",o:"contr",w:185}, {h:"Статья затрат",k:"art",t:"sel",o:"cost",w:125},
+    {h:"Вид платежа",k:"kind",t:"sel",o:()=>KINDS,ph:i=>kindGuess(S.payments[i].what),w:120},
     {h:"Назначение платежа",k:"what",w:220}, {h:"Сумма, ₽",k:"amt",t:"money",w:110},
     {h:"Статус оплаты",k:"status",t:"sel",o:()=>["План","Оплачено","Отменено"],w:105}, {h:"Фактическая дата",k:"fdate",t:"date",w:122},
     {h:"Контроль",k:"ctrl",calc:i=>R.pay[i].ctrl,t:"status",w:110}, {h:"Дата в ДДС",k:"dds",calc:i=>R.pay[i].dds,t:"date",w:90},
     {h:"Дней до срока",k:"days",calc:i=>R.pay[i].days,t:"num",w:70},
   ];
-  const f = i => match("payments",S.payments[i],R.pay[i].obj) && (!ui.f.paymentstype || S.payments[i].type===ui.f.paymentstype) && (!ui.f.paymentsctrl || R.pay[i].ctrl===ui.f.paymentsctrl);
+  const F = ui.f;
+  const f = i => { const p = S.payments[i]; return match("payments",p,R.pay[i].obj) && (!F.paymentstype || p.type===F.paymentstype) && (!F.paymentsctrl || R.pay[i].ctrl===F.paymentsctrl)
+    && (!F.paymentsart || (F.paymentsart==="_none" ? p.type==="Расход" && !blank(p.proj) && blank(p.art) : F.paymentsart==="_gen" ? p.type==="Расход" && blank(p.proj) : p.art===F.paymentsart))
+    && (!F.paymentskind || (kindOf(p)||"Не указан")===F.paymentskind); };
   const idx = S.payments.map((_,i)=>i).filter(f);
   const inc = idx.reduce((a,i)=>a+(S.payments[i].type==="Поступление"?+S.payments[i].amt||0:0),0), out = idx.reduce((a,i)=>a+(S.payments[i].type==="Расход"?+S.payments[i].amt||0:0),0);
-  return projFilter("payments", selFilter("payments","type","Тип",["Поступление","Расход"]) + selFilter("payments","ctrl","Контроль",["Просрочено","Скоро срок","Ожидается","Оплачено","Укажите дату","Укажите статью","Отменено"])) +
-    `<p class="note" style="margin:-2px 2px 8px">По фильтру: поступления <b class="pos">${rub(inc)}</b> · расходы <b class="neg">${rub(out)}</b>. Без проекта — общие расходы компании (аренда, зарплата АУП).</p>` +
+  const artSel = (() => { const v = F.paymentsart || "", o = [...S.lists.cost.map(x => [x, x]), ["_none","Без статьи"], ["_gen","Общие расходы компании"]];
+    if(v && !o.some(x => x[0]===v)) o.push([v, v]);
+    return `<select data-ui="f" data-id="paymentsart" aria-label="Статья затрат"><option value="">Статья: все</option>${o.map(([k, t]) => `<option value="${esc(k)}"${k===v?" selected":""}>${esc(t)}</option>`).join("")}</select>`; })();
+  const narrowed = F.paymentsart || F.paymentskind || F.paymentstype || F.paymentsctrl;
+  return paySvod() + projFilter("payments", selFilter("payments","type","Тип",["Поступление","Расход"]) + artSel + selFilter("payments","kind","Вид",[...KINDS,"Не указан"]) + selFilter("payments","ctrl","Контроль",["Просрочено","Скоро срок","Ожидается","Оплачено","Укажите дату","Укажите статью","Отменено"])) +
+    `<p class="note" style="margin:-2px 2px 8px">По фильтру: поступления <b class="pos">${rub(inc)}</b> · расходы <b class="neg">${rub(out)}</b>.${narrowed ? ` <button type="button" class="btn sm ghost" data-pf="">Сбросить фильтры</button>` : ""} Без проекта — общие расходы компании (аренда, зарплата АУП).</p>` +
     table({id:"payments", mob:["date","what","amt","ctrl"], mobSub:"proj", arr:"payments", rows:S.payments, cols, filter:f, sums:["amt"], add:1, del:1});
 };
+/* Свод платежей по статьям: учитывает выбранный объект и поиск, но не остальные фильтры — он сам служит фильтром */
+function paySvod(){
+  if(ui.payHide) return `<div class="psv-bar"><button type="button" class="btn sm ghost" data-payhide="0">Показать свод по статьям</button></div>`;
+  const M = new Map(), mk = (key, lab, pf) => M.get(key) || (M.set(key, {lab, pf, tot:0, paid:0, plan:0, over:0, avPaid:0, avPlan:0, next:null}), M.get(key));
+  S.payments.forEach((p, i) => {
+    if(blank(p.type) || p.status === "Отменено" || !match("payments", p, R.pay[i].obj)) return;
+    const r = p.type === "Поступление" ? mk("in", "Поступления от заказчиков", "Поступление||") : blank(p.proj) ? mk("gen", "Общие расходы компании (без объекта)", "Расход|_gen|")
+      : blank(p.art) ? mk("a:", "Без статьи", "Расход|_none|") : mk("a:" + p.art, p.art, "Расход|" + p.art + "|");
+    const a = num(p.amt), av = kindOf(p) === "Аванс";
+    r.tot += a;
+    if(p.status === "Оплачено"){ r.paid += a; if(av) r.avPaid += a; }
+    else { r.plan += a; if(av) r.avPlan += a; if(R.pay[i].ctrl === "Просрочено") r.over += a; const d = dn(p.date); if(d !== null && (r.next === null || d < r.next)) r.next = d; }
+  });
+  const order = ["in", ...S.lists.cost.map(x => "a:" + x), ...[...M.keys()].filter(k => k.startsWith("a:") && !S.lists.cost.includes(k.slice(2)) && k !== "a:"), "a:", "gen"];
+  const rows = order.filter((k, j) => M.has(k) && order.indexOf(k) === j).map(k => M.get(k));
+  const pr = ui.proj.payments, pn = pr ? (S.projects.find(x => x.code === pr) || {}).name : "";
+  let h = `<section class="card psv"><h2 class="sec-h">Свод по статьям <span class="rt">${pr ? esc(pr + " · " + (pn || "")) : "все объекты"} — меняется фильтром объекта<button type="button" class="btn sm ghost" data-payhide="1">Свернуть</button></span></h2>`;
+  if(!rows.length) return h + `<p class="note" style="margin:0">Пока нет платежей${pr ? " по этому объекту" : ""}.</p></section>`;
+  const F = ui.f, cur3 = [F.paymentstype || "", F.paymentsart || "", F.paymentskind || ""].join("|");
+  const cell = (v, pf, cls = "") => !v ? `<td class="n">–</td>` : pf === null ? `<td class="n${cls}">${money(v)}</td>` : `<td class="n go${cls}" data-pf="${esc(pf)}" tabindex="0" title="Показать эти платежи">${money(v)}</td>`;
+  const line = (r, tot) => { const on = !tot && r.pf && (r.pf === cur3 || r.pf + "Аванс" === cur3);
+    return `<tr class="${tot ? "tot" : ""}${on ? " sel" : ""}"><td class="stk${tot ? "" : " go"}"${tot ? ' style="background:var(--navy)"' : ` data-pf="${esc(r.pf)}" tabindex="0" title="Показать эти платежи"`}>${esc(r.lab)}</td>`
+      + `<td class="n">${money(r.tot)}</td><td class="n">${money(r.paid)}</td>${cell(r.plan, null)}${tot ? `<td class="n">${r.over ? money(r.over) : "–"}</td>` : cell(r.over, r.pf + "|Просрочено", " neg")}`
+      + (tot ? `<td class="n">${r.avPaid ? money(r.avPaid) : "–"}</td><td class="n">${r.avPlan ? money(r.avPlan) : "–"}</td>` : cell(r.avPaid, r.pf + "Аванс") + cell(r.avPlan, r.pf + "Аванс", " wrn"))
+      + `<td class="ctr">${tot || r.next === null ? "" : fdate(r.next)}</td></tr>`; };
+  const out = rows.filter(r => r.lab !== "Поступления от заказчиков"), T = out.reduce((a, r) => { ["tot","paid","plan","over","avPaid","avPlan"].forEach(k => a[k] += r[k]); return a; }, {lab:"ИТОГО расходы", tot:0, paid:0, plan:0, over:0, avPaid:0, avPlan:0});
+  h += `<div class="tw" data-tw="psv" style="max-height:none"><table class="t psv-t"><thead><tr><th class="stk" style="min-width:230px">Статья</th><th class="c">Всего, ₽</th><th class="c">Оплачено, ₽</th><th class="c">К оплате, ₽</th><th class="c">в т.ч. просрочено, ₽</th><th class="c">Аванс оплачен, ₽</th><th class="c">Аванс к оплате, ₽</th><th class="c">Ближайшая оплата</th></tr></thead><tbody>`;
+  rows.forEach(r => h += line(r));
+  if(out.length > 1) h += line(T, true);
+  return h + `</tbody></table></div><p class="note">Нажмите на статью или сумму — ниже останутся только эти платежи. Аванс — по колонке «Вид платежа»; если она пустая, вид определяется по назначению (слова «аванс», «предоплата»).</p></section>`;
+}
 V.purchases = () => {
   const cols = [
     {h:"Проект",k:"proj",t:"sel",o:"proj",w:80}, {h:"Объект",k:"obj",calc:i=>R.buy[i].obj,w:150}, {h:"Система",k:"sys",t:"sel",o:"sys",w:85},
@@ -1659,6 +1706,19 @@ function exportXlsx(){
 const GS = {proj:"", key:"", rows:[]};
 const cById = id => (S.contracts || []).find(c => c._id === id);
 const cKey = c => "c:" + c._id;
+/* расходный договор на несколько объектов: c.split = "КОД:сумма;КОД:сумма", c.proj — первый объект */
+const cSplit = c => { if(!c || blank(c.split)) return null; const a = String(c.split).split(";").map(s => { const j = s.lastIndexOf(":"); return {proj:s.slice(0, j), a:num(s.slice(j + 1))}; }).filter(x => x.proj); return a.length ? a : null; };
+const cObjs = c => cSplit(c) ? cSplit(c).map(x => x.proj) : [c.proj];
+const splitStr = a => a.map(x => x.proj + ":" + Math.round(num(x.a))).join(";");
+function spreadAmt(total, weights){   // делит сумму по весам без потери копеек: остаток — последнему
+  const W = weights.reduce((s, w) => s + num(w), 0); let left = Math.round(num(total));
+  return weights.map((w, j) => { const v = j === weights.length - 1 ? left : W ? Math.round(num(total) * num(w) / W) : 0; left -= v; return v; });
+}
+function cSetSplit(c, parts, ops){
+  if(parts && parts.length){ c.split = splitStr(parts); if(c.proj !== parts[0].proj){ c.proj = parts[0].proj; ops.push({t:"set", a:"contracts", id:c._id, k:"proj", v:c.proj}); GS.proj = c.proj; } }
+  else delete c.split;
+  ops.push({t:"set", a:"contracts", id:c._id, k:"split", v:c.split || null}); GS.dirty = 1;
+}
 function gsMigrate(){        // графики, созданные до раздела «Договоры» (gen = "out:<контрагент>") → в реестр
   if(RO) return;
   const g = new Map();
@@ -1672,7 +1732,7 @@ function gsMigrate(){        // графики, созданные до разд
 function cStat(proj, key){   // по договору: оплачено, запланировано
   const inCust = key === "dog";
   let paid = 0, plan = 0;
-  S.payments.forEach(x => { if(x.proj !== proj || x.status === "Отменено") return;
+  S.payments.forEach(x => { if(x.status === "Отменено" || (inCust && x.proj !== proj)) return;   // расходный договор — по всем его объектам
     const hit = inCust ? x.type === "Поступление" : x.gen === key; if(!hit) return;
     if(x.status === "Оплачено") paid += num(x.amt); else plan += num(x.amt); });
   return {paid, plan};
@@ -1686,17 +1746,21 @@ function gsTpl(p, kind, total){
 function gsRest(){         // сколько ещё распределить графиком: договор − оплачено − ручные плановые
   const inC = GS.key === "dog", c = inC ? null : cById(GS.key), gen = inC ? "dog" : c ? cKey(c) : "", tot = gsTotal();
   let used = 0;
-  S.payments.forEach(x => { if(x.proj !== GS.proj || x.status === "Отменено") return;
+  S.payments.forEach(x => { if(x.status === "Отменено" || (inC && x.proj !== GS.proj)) return;
     if(inC ? x.type === "Поступление" && (x.status === "Оплачено" || x.gen !== "dog") : x.gen === gen && x.status === "Оплачено") used += num(x.amt); });
   return {tot, used, rest:Math.max(0, tot - used)};
 }
 function gsTotal(){ if(GS.key === "dog"){ const p = S.projects.find(x => x.code === GS.proj); return p ? num(p.amt) : 0; } const c = cById(GS.key); return c ? num(c.amt) : 0; }
 function gsOpen(proj, key){
-  GS.proj = proj; GS.key = key;
-  const p = S.projects.find(x => x.code === proj); if(!p){ GS.rows = []; return; }
-  const gen = key === "dog" ? "dog" : "c:" + key, tot = gsTotal();
-  const ex = S.payments.filter(x => x.proj === proj && x.gen === gen && x.status === "План").sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  if(ex.length){ GS.rows = ex.map(x => ({n:x.what || "", a:num(x.amt), p:tot ? num(x.amt) / tot : "", d:x.date || ""})); return; }
+  GS.proj = proj; GS.key = key; GS.dirty = 0;
+  let p = S.projects.find(x => x.code === proj); if(!p){ GS.rows = []; return; }
+  const gen = key === "dog" ? "dog" : "c:" + key, tot = gsTotal(), parts = key === "dog" ? null : cSplit(cById(key));
+  if(parts){ const P = S.projects.filter(x => parts.some(y => y.proj === x.code)), ss = P.map(x => dn(x.s)).filter(v => v !== null), ee = P.map(x => dn(x.e)).filter(v => v !== null);
+    p = {s:ss.length ? ds(Math.min(...ss)) : "", e:ee.length ? ds(Math.max(...ee)) : ""}; }   // сроки договора — от первого начала до последнего окончания
+  const ex = S.payments.filter(x => (key !== "dog" || x.proj === proj) && x.gen === gen && x.status === "План").sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  if(ex.length){ const g = new Map();   // части одного платежа по объектам собираются обратно в одну строку графика
+    ex.forEach(x => { const k = x.grp || x._id; if(!g.has(k)) g.set(k, {n:x.what || "", a:0, d:x.date || ""}); g.get(k).a += num(x.amt); });
+    GS.rows = [...g.values()].map(r => ({...r, p:tot ? r.a / tot : ""})); return; }
   const R0 = gsRest(); GS.rows = gsTpl(p, key === "dog" ? "in" : "out", tot);
   if(R0.used > 0 && tot){ const k = R0.rest / tot; GS.rows.forEach(r => { r.a = Math.round(num(r.a) * k); r.p = tot ? r.a / tot : ""; }); GS.rows = GS.rows.filter(r => r.a > 0); if(!GS.rows.length) GS.rows = [{n:"", p:"", a:"", d:""}]; }
 }
@@ -1709,14 +1773,19 @@ V.contracts = () => {
   const st = (amt, s) => { const rest = amt - s.paid - s.plan; return !amt ? "Укажите сумму" : (s.paid + s.plan) === 0 ? "Не внесены" : Math.round(rest) === 0 ? "Внесены полностью" : rest > 0 ? "Внесены частично" : "Больше суммы договора"; };
   const pillC = s => `<span class="pill p-${s === "Внесены полностью" ? "g" : s === "Больше суммы договора" || s === "Укажите сумму" ? "b" : s === "Не внесены" ? "n" : "w"}">${s}</span>`;
   let rows = "", T = {amtIn:0, amtOut:0, paidIn:0, paidOut:0, planIn:0, planOut:0};
-  const row = (p, key, kind, contr, what, art, amt, s, sel) => { const rest = amt - s.paid - s.plan;
-    return `<tr class="go${sel ? " sel" : ""}" data-copen="${esc(p.code)}|${esc(key)}" tabindex="0"><td class="ctr">${esc(p.code)}</td><td>${esc(p.name || "")}</td><td><span class="ck ${kind}">${kind === "in" ? "С заказчиком" : "Расходный"}</span></td><td>${esc(contr || "—")}</td><td>${esc(what || "")}</td><td>${esc(art || "")}</td>
+  const row = (p, key, kind, contr, what, art, amt, s, sel, lab) => { const rest = amt - s.paid - s.plan;
+    return `<tr class="go${sel ? " sel" : ""}" data-copen="${esc(p.code)}|${esc(key)}" tabindex="0"><td class="ctr">${esc(lab ? lab[0] : p.code)}</td><td>${esc(lab ? lab[1] : p.name || "")}</td><td><span class="ck ${kind}">${kind === "in" ? "С заказчиком" : "Расходный"}</span></td><td>${esc(contr || "—")}</td><td>${esc(what || "")}</td><td>${esc(art || "")}</td>
       <td class="n">${money(amt)}</td><td class="n">${money(s.paid)}</td><td class="n">${money(s.plan)}</td><td class="n${Math.round(rest) ? " " + (rest > 0 ? "wrn" : "neg") : ""}">${money(rest)}</td><td class="ctr">${pillC(st(amt, s))}</td></tr>`; };
+  const cWhat = c => [c.num ? "№ " + c.num : "", c.date ? "от " + fdate(c.date) : "", c.what || ""].filter(Boolean).join(" ");
+  // договоры на несколько объектов — одной строкой вверху, с полной суммой
+  S.contracts.filter(c => cSplit(c) && (!fp || cObjs(c).includes(fp))).forEach(c => { const pj = S.projects.find(x => x.code === c.proj) || {code:c.proj}, s2 = cStat(c.proj, cKey(c)), a2 = num(c.amt), n = cSplit(c).length;
+    T.amtOut += a2; T.paidOut += s2.paid; T.planOut += s2.plan;
+    rows += row(pj, c._id, "out", c.contr, cWhat(c), c.art, a2, s2, GS.key === c._id, ["Неск.", `Несколько объектов (${n})${fp ? " — весь договор" : ""}`]); });
   P.forEach(p => {
     const s = cStat(p.code, "dog"), amt = num(p.amt); T.amtIn += amt; T.paidIn += s.paid; T.planIn += s.plan;
     rows += row(p, "dog", "in", p.cust, "Договор подряда с заказчиком", "", amt, s, GS.proj === p.code && GS.key === "dog");
-    S.contracts.filter(c => c.proj === p.code).forEach(c => { const s2 = cStat(p.code, cKey(c)), a2 = num(c.amt); T.amtOut += a2; T.paidOut += s2.paid; T.planOut += s2.plan;
-      rows += row(p, c._id, "out", c.contr, [c.num ? "№ " + c.num : "", c.date ? "от " + fdate(c.date) : "", c.what || ""].filter(Boolean).join(" "), c.art, a2, s2, GS.proj === p.code && GS.key === c._id); });
+    S.contracts.filter(c => c.proj === p.code && !cSplit(c)).forEach(c => { const s2 = cStat(p.code, cKey(c)), a2 = num(c.amt); T.amtOut += a2; T.paidOut += s2.paid; T.planOut += s2.plan;
+      rows += row(p, c._id, "out", c.contr, cWhat(c), c.art, a2, s2, GS.proj === p.code && GS.key === c._id); });
   });
   h += `<section><div class="tw ddsw"><table class="t creg" style="width:max(100%,1250px)"><colgroup><col style="width:60px"><col style="width:180px"><col style="width:115px"><col style="width:190px"><col><col style="width:110px"><col style="width:115px"><col style="width:115px"><col style="width:115px"><col style="width:115px"><col style="width:150px"></colgroup>
     <thead><tr><th>Код</th><th>Объект</th><th>Тип</th><th>Контрагент</th><th>Договор</th><th>Статья</th><th>Сумма договора, ₽</th><th>Оплачено, ₽</th><th>Запланировано, ₽</th><th>Без даты оплаты, ₽</th><th>Платежи по договору</th></tr></thead><tbody>
@@ -1730,14 +1799,24 @@ function gsBlock(){
   const p = S.projects.find(x => x.code === GS.proj), inC = GS.key === "dog", c = inC ? null : cById(GS.key);
   const gen = inC ? "dog" : cKey(c), type = inC ? "Поступление" : "Расход", tot = gsTotal(), s = cStat(p.code, gen);
   const dis = RO ? " disabled" : "";
-  const mine = S.payments.filter(x => x.proj === p.code && x.gen === gen && x.status === "План");
-  const manual = S.payments.filter(x => x.proj === p.code && x.type === type && x.status === "План" && !x.gen && (inC || (c.contr && x.contr === c.contr)));
+  const parts = inC ? null : cSplit(c), objs = inC ? [p.code] : cObjs(c);
+  const mine = S.payments.filter(x => (!inC || x.proj === p.code) && x.gen === gen && x.status === "План");
+  const manual = S.payments.filter(x => objs.includes(x.proj) && x.type === type && x.status === "План" && !x.gen && (inC || (c.contr && x.contr === c.contr)));
   const sum = GS.rows.reduce((a, r) => a + num(r.a), 0), R0 = gsRest(), diff = R0.rest - sum;
   const cf = (lab, k, t, extra = "") => `<label>${lab}${t === "sel" ? `<select data-cf="${k}"${dis}><option value=""></option>${S.lists.cost.map(x => `<option${x === c[k] ? " selected" : ""}>${esc(x)}</option>`).join("")}</select>`
     : `<input data-cf="${k}" data-t="${t}"${t === "date" ? ' type="date"' : t === "money" ? ' class="n" inputmode="decimal"' : ""}${k === "contr" ? ' list="dl-contr" placeholder="выберите или введите"' : ""} value="${esc(t === "money" ? (c[k] === undefined || c[k] === "" ? "" : nf0.format(num(c[k]))) : c[k] || "")}"${dis}${extra}>`}</label>`;
-  let h = `<section class="card gs" id="gsbox"><h2 class="sec-h">${inC ? "Договор с заказчиком" : "Расходный договор"} · ${esc(p.code)} ${esc(p.name || "")}${RO || inC ? "" : `<span class="rt"><button type="button" class="btn sm danger" data-cdel="1">Удалить договор</button></span>`}</h2>`;
+  let h = `<section class="card gs" id="gsbox"><h2 class="sec-h">${inC ? "Договор с заказчиком" : "Расходный договор"} · ${parts ? `несколько объектов (${parts.length})` : esc(p.code) + " " + esc(p.name || "")}${RO || inC ? "" : `<span class="rt"><button type="button" class="btn sm danger" data-cdel="1">Удалить договор</button></span>`}</h2>`;
   h += inC ? `<div class="gs-info"><span>Заказчик: <b>${esc(p.cust || "—")}</b></span><span>Сумма договора: <b>${rub(tot)}</b></span><span>Срок: <b>${fdate(p.s) || "—"} – ${fdate(p.e) || "—"}</b></span><span>Уже получено: <b>${rub(s.paid)}</b></span><span class="note" style="margin:0">Сумму, заказчика и сроки меняйте на листе «Проекты».</span>${RO ? "" : `<button type="button" class="btn sm" data-cnew="${esc(p.code)}" style="margin-left:auto">+ Расходный договор к этому объекту</button>`}</div>`
-    : `<div class="gs-form"><label>Объект<select data-cf="proj"${dis}>${S.projects.filter(x => x.code).map(x => `<option value="${esc(x.code)}"${x.code === c.proj ? " selected" : ""}>${esc(x.code)} · ${esc(x.name || "")}</option>`).join("")}</select></label>${cf("Подрядчик / поставщик", "contr", "text")}${cf("№ договора", "num", "text", ' style="min-width:110px"')}${cf("Дата", "date", "date", ' style="min-width:140px"')}${cf("Предмет договора", "what", "text", ' style="min-width:260px"')}${cf("Сумма договора, ₽", "amt", "money")}${cf("Статья затрат", "art", "sel")}<span class="gs-paid">Уже оплачено: <b>${rub(s.paid)}</b></span></div>`;
+    : `<div class="gs-form"><label>Объект<select data-cf="proj"${dis}>${S.projects.filter(x => x.code).map(x => `<option value="${esc(x.code)}"${!parts && x.code === c.proj ? " selected" : ""}>${esc(x.code)} · ${esc(x.name || "")}</option>`).join("")}<option value="_multi"${parts ? " selected" : ""}>Несколько объектов…</option></select></label>${cf("Подрядчик / поставщик", "contr", "text")}${cf("№ договора", "num", "text", ' style="min-width:110px"')}${cf("Дата", "date", "date", ' style="min-width:140px"')}${cf("Предмет договора", "what", "text", ' style="min-width:260px"')}${cf("Сумма договора, ₽", "amt", "money")}${cf("Статья затрат", "art", "sel")}<span class="gs-paid">Уже оплачено: <b>${rub(s.paid)}</b></span></div>`;
+  let spDiff = 0;
+  if(parts){
+    const on = new Map(parts.map(x => [x.proj, x.a])), sp = parts.reduce((a, x) => a + x.a, 0); spDiff = num(c.amt) - sp;
+    h += `<h3 class="gs-h">Распределение по объектам <span class="gs-rest">по этим долям каждая выплата делится между объектами и попадает в их Бюджеты</span></h3><table class="gs-t gs-sp"><thead><tr><th></th><th>Объект</th><th>Сумма, ₽</th><th>% договора</th></tr></thead><tbody>`;
+    S.projects.filter(x => x.code).forEach(x => { const has = on.has(x.code), a = on.get(x.code) || 0;
+      h += `<tr${has ? "" : ' class="off"'}><td><input type="checkbox" data-spon="${esc(x.code)}"${has ? " checked" : ""}${dis} aria-label="Включить объект ${esc(x.code)}"></td><td>${esc(x.code)} · ${esc(x.name || "")}</td>
+        <td>${has ? `<input class="n" data-spa="${esc(x.code)}" inputmode="decimal" value="${nf0.format(a)}"${dis} aria-label="Сумма по объекту">` : ""}</td><td class="n">${has && num(c.amt) ? String(+(a / num(c.amt) * 100).toFixed(1)).replace(".", ",") + "%" : ""}</td></tr>`; });
+    h += `</tbody><tfoot><tr><td></td><td>${RO ? "" : `<button type="button" class="btn sm" data-speq="1">Поровну</button><button type="button" class="btn sm ghost" data-spprop="1">Пропорционально договорам с заказчиком</button>`}</td><td class="n"><b>${money(sp)}</b></td><td>${!num(c.amt) ? "" : Math.round(spDiff) === 0 ? `<span class="pos">= договору</span>` : `<span class="neg">${spDiff > 0 ? "не распределено" : "больше на"} ${rub(Math.abs(spDiff))}</span>`}</td></tr></tfoot></table>`;
+  }
   const R1 = gsRest();
   h += `<h3 class="gs-h">График ${inC ? "поступлений" : "выплат"}${R1.used ? ` <span class="gs-rest">уже внесено ${rub(R1.used)} (${inC ? "получено и запланировано вручную" : "оплачено"}), без даты оплаты ${rub(R1.rest)}</span>` : ""}</h3><table class="gs-t"><thead><tr><th>Назначение платежа</th><th>% договора</th><th>Сумма, ₽</th><th>Плановая дата</th><th></th></tr></thead><tbody>`;
   GS.rows.forEach((r, i) => h += `<tr><td><input data-gs="n" data-gi="${i}" value="${esc(r.n)}"${dis} aria-label="Назначение"></td>
@@ -1747,11 +1826,13 @@ function gsBlock(){
     <td>${RO ? "" : `<button type="button" class="gs-x" data-gsdel="${i}" title="Убрать строку" aria-label="Убрать строку">×</button>`}</td></tr>`);
   h += `</tbody><tfoot><tr><td>${RO ? "" : `<button type="button" class="btn sm" data-gsadd="1">+ Строка</button> <button type="button" class="btn sm ghost" data-gsreset="1">Типовой: ${inC ? "30 / 40 / 30" : "30 / 50 / 20"}</button>`}</td><td class="n">${String(+(tot ? sum / tot * 100 : 0).toFixed(1)).replace(".", ",")}%</td><td class="n"><b>${money(sum)}</b></td><td colspan="2">${!tot ? `<span class="neg">укажите сумму договора</span>` : Math.round(diff) === 0 ? `<span class="pos">вся сумма договора с датами${R0.used ? " с учётом уже внесённых платежей" : ""}</span>` : `<span class="neg">${diff > 0 ? "без даты оплаты" : "больше договора на"} ${rub(Math.abs(diff))}${R0.used ? " с учётом уже внесённых платежей" : ""}</span>`}</td></tr></tfoot></table>`;
   const warn = [];
-  if(mine.length) warn.push(`По договору уже создано ${mine.length} плановых ${inC ? "поступлений" : "выплат"} на ${rub(mine.reduce((a, x) => a + num(x.amt), 0))} — при сохранении они заменятся новыми. Оплаченные не трогаются.`);
-  if(manual.length) warn.push(`В «Платежах» есть ещё ${manual.length} плановых ${inC ? "поступлений по объекту" : "выплат этому контрагенту по объекту"}, внесённых вручную, на ${rub(manual.reduce((a, x) => a + num(x.amt), 0))}. Они останутся — проверьте, чтобы не было дублей.`);
+  if(parts && Math.round(spDiff) !== 0) warn.push(`Сумма по объектам не совпадает с суммой договора. Выплаты всё равно разделятся в этих пропорциях, но лучше выровнять — кнопка «Поровну» или вручную.`);
+  if(parts && GS.dirty && mine.length) warn.push(`Распределение по объектам изменилось — нажмите «Пересоздать плановые выплаты», чтобы плановые платежи разделились по-новому.`);
+  if(mine.length) warn.push(`По договору уже создано ${parts ? new Set(mine.map(x => x.grp || x._id)).size : mine.length} плановых ${inC ? "поступлений" : "выплат"}${parts ? ` (${mine.length} строк по объектам)` : ""} на ${rub(mine.reduce((a, x) => a + num(x.amt), 0))} — при сохранении они заменятся новыми. Оплаченные не трогаются.`);
+  if(manual.length) warn.push(`В «Платежах» есть ещё ${manual.length} плановых ${inC ? "поступлений по объекту" : parts ? "выплат этому контрагенту по этим объектам" : "выплат этому контрагенту по объекту"}, внесённых вручную, на ${rub(manual.reduce((a, x) => a + num(x.amt), 0))}. Они останутся — проверьте, чтобы не было дублей.`);
   if(!inC && !c.art) warn.push("Укажите статью затрат — тогда оплаты попадут в факт Бюджета по объекту.");
   h += warn.length ? `<ul class="gs-w">${warn.map(w => `<li>${w}</li>`).join("")}</ul>` : "";
-  h += RO ? "" : `<div class="inl" style="margin-top:10px"><button type="button" class="btn pri" data-gsmake="1">${mine.length ? "Пересоздать" : "Создать"} плановые ${inC ? "поступления" : "выплаты"}</button><span class="note" style="margin:0">Платежи появятся в «Платежах», ДДС${inC ? "" : " и Бюджете"}. Строки без суммы или даты пропускаются.</span></div>`;
+  h += RO ? "" : `<div class="inl" style="margin-top:10px"><button type="button" class="btn pri" data-gsmake="1">${mine.length ? "Пересоздать" : "Создать"} плановые ${inC ? "поступления" : "выплаты"}</button><span class="note" style="margin:0">Платежи появятся в «Платежах», ДДС${inC ? "" : " и Бюджете"}.${parts ? ` Каждая выплата разделится на ${parts.length} частей по объектам; срок, статус и дату оплаты достаточно поменять у одной части — остальные изменятся сами.` : ""} Строки без суммы или даты пропускаются.</span></div>`;
   return h + `</section>`;
 }
 function gsMake(btn){
@@ -1761,21 +1842,43 @@ function gsMake(btn){
   const gen = inC ? "dog" : cKey(c), type = inC ? "Поступление" : "Расход";
   const rows = GS.rows.filter(r => num(r.a) > 0 && r.d);
   if(!rows.length){ toast("Заполните сумму и дату хотя бы в одной строке"); return; }
-  const old = S.payments.filter(x => x.proj === p.code && x.status === "План" && x.gen === gen);
+  const parts = inC ? null : cSplit(c);
+  const old = S.payments.filter(x => (!inC || x.proj === p.code) && x.status === "План" && x.gen === gen);
   if(old.length && !confirm2(btn, `Заменить ${old.length} созданных ранее? Нажмите ещё раз`)) return;
-  const ops = [];
+  const ops = [], add = [];
   old.forEach(x => { S.payments.splice(S.payments.indexOf(x), 1); ops.push({t:"del", a:"payments", id:x._id}); });
-  rows.slice().reverse().forEach(r => { const row = {_id:rid(), date:r.d, type, proj:p.code, contr:inC ? (p.cust || "") : c.contr, what:r.n || (inC ? "Оплата по договору" : "Оплата по договору подряда"), amt:Math.round(num(r.a)), status:"План", gen};
-    if(!inC && c.art) row.art = c.art;
-    if(!row.contr) delete row.contr; S.payments.unshift(row); ops.push({t:"add", a:"payments", row, at:"start"}); });
-  send(ops); afterEdit(`В «Платежи» добавлено ${rows.length} плановых ${inC ? "поступлений" : "выплат"} на ${rub(rows.reduce((a, r) => a + num(r.a), 0))}`);
+  rows.forEach((r, j) => { const what = r.n || (inC ? "Оплата по договору" : "Оплата по договору подряда");
+    const base = {date:r.d, type, contr:inC ? (p.cust || "") : c.contr, what, status:"План", gen, kind:kindGuess(what) || (j === rows.length - 1 && rows.length > 1 ? "Окончательный" : "Промежуточный")};
+    if(!inC && c.art) base.art = c.art;
+    if(!base.contr) delete base.contr;
+    if(!parts){ add.push({_id:rid(), ...base, proj:p.code, amt:Math.round(num(r.a))}); return; }
+    const g = rid(), am = spreadAmt(r.a, parts.map(x => x.a));
+    parts.forEach((x, k) => { if(am[k]) add.push({_id:rid(), ...base, proj:x.proj, amt:am[k], grp:g}); }); });
+  add.slice().reverse().forEach(row => { S.payments.unshift(row); ops.push({t:"add", a:"payments", row, at:"start"}); });
+  GS.dirty = 0;
+  send(ops); afterEdit(`В «Платежи» добавлено ${rows.length} плановых ${inC ? "поступлений" : "выплат"} на ${rub(rows.reduce((a, r) => a + num(r.a), 0))}${parts ? ` (${add.length} строк по объектам)` : ""}`);
 }
 document.addEventListener("change", e => {
   const el = e.target; if(!el.dataset) return;
+  if(el.dataset.spon !== undefined || el.dataset.spa !== undefined){ if(RO) return; const c = cById(GS.key), parts = cSplit(c); if(!c || !parts) return;
+    const ops = [];
+    if(el.dataset.spa !== undefined){ const x = parts.find(y => y.proj === el.dataset.spa); if(x) x.a = num(parseVal("money", el.value)); cSetSplit(c, parts, ops); }
+    else { const code = el.dataset.spon;
+      if(el.checked){ const P = S.projects.filter(x => x.code && (x.code === code || parts.some(y => y.proj === x.code))).map(x => x.code);   // новый объект — в порядке листа «Проекты», суммы делятся поровну
+        const am = spreadAmt(c.amt, P.map(() => 1)); cSetSplit(c, P.map((pj, j) => ({proj:pj, a:am[j]})), ops); }
+      else { const rest = parts.filter(y => y.proj !== code); if(!rest.length){ toast("Должен остаться хотя бы один объект"); render(true); return; }
+        if(rest.length === 1){ delete c.split; ops.push({t:"set", a:"contracts", id:c._id, k:"split", v:null}); c.proj = rest[0].proj; GS.proj = c.proj; ops.push({t:"set", a:"contracts", id:c._id, k:"proj", v:c.proj}); GS.dirty = 1; }
+        else { const am = spreadAmt(c.amt, rest.map(() => 1)); cSetSplit(c, rest.map((y, j) => ({proj:y.proj, a:am[j]})), ops); } } }
+    send(ops); afterEdit(); return; }
   if(el.dataset.cf !== undefined){ if(RO) return; const c = cById(GS.key); if(!c) return; const k = el.dataset.cf, v = k === "amt" ? parseVal("money", el.value) : String(el.value).trim();
+    if(k === "proj" && v === "_multi"){   // договор на несколько объектов: по умолчанию — все объекты поровну
+      const P = S.projects.filter(x => x.code).map(x => x.code), am = spreadAmt(c.amt, P.map(() => 1)), ops = [];
+      cSetSplit(c, P.map((pj, j) => ({proj:pj, a:am[j]})), ops); send(ops); afterEdit("Договор разделён поровну между всеми объектами — снимите лишние галочки или поправьте суммы"); return; }
     if(v === "" || v === null) delete c[k]; else c[k] = v;
     const ops = [{t:"set", a:"contracts", id:c._id, k, v:v === "" ? null : v}];
-    if(k === "amt"){ const t = num(v); GS.rows.forEach(r => { if(r.p !== "" && r.p !== null && t) r.a = Math.round(t * num(r.p)); }); }
+    if(k === "amt"){ const t = num(v); GS.rows.forEach(r => { if(r.p !== "" && r.p !== null && t) r.a = Math.round(t * num(r.p)); });
+      const parts = cSplit(c); if(parts && t){ const am = spreadAmt(t, parts.map(x => x.a || 1)); cSetSplit(c, parts.map((x, j) => ({proj:x.proj, a:am[j]})), ops); } }
+    if(k === "proj" && v && c.split){ delete c.split; ops.push({t:"set", a:"contracts", id:c._id, k:"split", v:null}); }
     if(k === "proj" && v){ GS.proj = v; S.payments.forEach(x => { if(x.gen === cKey(c) && x.status === "План"){ x.proj = v; ops.push({t:"set", a:"payments", id:x._id, k:"proj", v}); } }); }
     if(k === "contr" && v && !S.lists.contr.includes(v)){ S.lists.contr.push(v); ops.push({t:"list", l:"contr", v}); }
     if(k === "art"){ S.payments.forEach(x => { if(x.gen === cKey(c) && x.status === "План"){ if(v) x.art = v; else delete x.art; ops.push({t:"set", a:"payments", id:x._id, k:"art", v:v || null}); } }); }
@@ -1946,6 +2049,12 @@ document.addEventListener("change", e => {
     const tw = el.closest("[data-tw]"); if(tw) ui.pin[tw.dataset.tw] = row._id;      // строка, с которой работают, не пропадает из-за фильтра или сортировки
     const ops = [{t:"set", a:el.dataset.a, id:row._id, k:el.dataset.k, v: v===""?null:v}];
     if(t==="combo" && v && el.getAttribute("list")==="dl-contr" && !S.lists.contr.includes(v)){ S.lists.contr.push(v); ops.push({t:"list", l:"contr", v}); send(ops); return afterEdit("Контрагент «"+v+"» добавлен в справочник"); }
+    // платёж по договору на несколько объектов разбит на части — срок, статус и дата оплаты меняются у всех частей сразу
+    if(el.dataset.a==="payments" && row.grp && ["date","status","fdate"].includes(el.dataset.k)){
+      const sib = S.payments.filter(x => x !== row && x.grp === row.grp);
+      sib.forEach(x => { if(v===""||v===null) delete x[el.dataset.k]; else x[el.dataset.k] = v; ops.push({t:"set", a:"payments", id:x._id, k:el.dataset.k, v: v===""?null:v}); });
+      if(sib.length){ send(ops); return afterEdit(`Изменено во всех частях платежа по объектам: ${sib.length + 1}`); }
+    }
     send(ops); return afterEdit();
   }
   if(el.dataset.kp){ const v = parseVal(el.dataset.t, el.value); S.kp[el.dataset.kp] = (el.dataset.t==="money"&&v==="") ? "" : v; send([{t:"obj",o:"kp",k:el.dataset.kp,v:S.kp[el.dataset.kp]}]); return afterEdit(); }
@@ -1963,7 +2072,7 @@ let qT; document.addEventListener("input", e => { const el = e.target; if(el.dat
 /* Enter — на строку ниже в том же столбце, Shift+Enter — выше; Esc закрывает карточку */
 document.addEventListener("keydown", e => {
   const el = e.target;
-  if(e.key==="Enter" && el.matches && el.matches("tr.go[data-go],tr.go[data-copen]")){ el.click(); return; }
+  if(e.key==="Enter" && el.matches && el.matches("tr.go[data-go],tr.go[data-copen],[data-pf]")){ el.click(); return; }
   if(e.key==="Escape" && ui.card){ closeCard(); return; }
   if(e.key!=="Enter" || e.isComposing || !el.matches) return;
   if(el.matches("tr[data-card]")){ e.preventDefault(); openCard(el.dataset.card, +el.dataset.i); return; }
@@ -1988,6 +2097,11 @@ document.addEventListener("click", e => {
     document.body.classList.add("prep"); const done = () => { document.body.classList.remove("prep"); box.innerHTML = ""; removeEventListener("afterprint", done); };
     addEventListener("afterprint", done); setTimeout(() => window.print(), 50); return; }
   if(e.target.closest("[data-xlsx]")){ try{ exportXlsx(); }catch(err){ console.error(err); toast("Не получилось собрать файл"); } return; }
+  const pf = e.target.closest("[data-pf]");
+  if(pf){ const [t = "", a = "", k = "", c = ""] = pf.dataset.pf.split("|"); Object.assign(ui.f, {paymentstype:t, paymentsart:a, paymentskind:k, paymentsctrl:c}); ui.pin = {}; delete ui.limit.payments; render(true);
+    if(pf.dataset.pf){ const t2 = document.querySelector('[data-tw="payments"]'); if(t2) t2.scrollIntoView({behavior:"smooth", block:"start"}); } return; }
+  const ph = e.target.closest("[data-payhide]");
+  if(ph){ ui.payHide = ph.dataset.payhide === "1"; render(true); return; }
   const copen = e.target.closest("[data-copen]");
   if(copen){ const [pj, key] = copen.dataset.copen.split("|"); gsOpen(pj, key); render(true); const b = document.getElementById("gsbox"); if(b) b.scrollIntoView({behavior:"smooth", block:"start"}); return; }
   if(e.target.closest("[data-cnew]")){ if(RO) return; const P = S.projects.filter(p => p.code); if(!P.length){ toast("Сначала добавьте объект на листе «Проекты»"); return; }
@@ -1998,11 +2112,17 @@ document.addEventListener("click", e => {
     if(!confirm2(cdel, pl.length ? `Удалить договор и ${pl.length} плановых выплат?` : "Точно удалить договор?")) return;
     const ops = pl.map(x => { S.payments.splice(S.payments.indexOf(x), 1); return {t:"del", a:"payments", id:x._id}; });
     S.contracts.splice(S.contracts.indexOf(c), 1); ops.push({t:"del", a:"contracts", id:c._id}); GS.key = ""; send(ops); afterEdit("Договор удалён"); return; }
+  const spb = e.target.closest("[data-speq],[data-spprop]");
+  if(spb){ if(RO) return; const c = cById(GS.key), parts = cSplit(c); if(!c || !parts) return;
+    const w = spb.dataset.speq ? parts.map(() => 1) : parts.map(x => num((S.projects.find(p => p.code === x.proj) || {}).amt));
+    if(!w.some(v => v > 0)){ toast("У объектов не указаны суммы договоров с заказчиком"); return; }
+    if(!num(c.amt)){ toast("Сначала укажите сумму договора"); return; }
+    const am = spreadAmt(c.amt, w), ops = []; cSetSplit(c, parts.map((x, j) => ({proj:x.proj, a:am[j]})), ops); send(ops); afterEdit("Сумма договора распределена"); return; }
   const gsb = e.target.closest("[data-gsadd],[data-gsdel],[data-gsreset],[data-gsmake]");
   if(gsb){ if(RO) return; const d = gsb.dataset;
     if(d.gsadd) GS.rows.push({n:"", p:"", a:"", d:""});
     else if(d.gsdel !== undefined) GS.rows.splice(+d.gsdel, 1);
-    else if(d.gsreset){ const k = GS.key, ex = S.payments.filter(x => x.proj === GS.proj && x.gen === (k === "dog" ? "dog" : "c:" + k) && x.status === "План"); ex.forEach(x => x._skip = 1); const keep = S.payments; S.payments = keep.filter(x => !x._skip); gsOpen(GS.proj, k); S.payments = keep; ex.forEach(x => delete x._skip); }
+    else if(d.gsreset){ const k = GS.key, ex = S.payments.filter(x => (k !== "dog" || x.proj === GS.proj) && x.gen === (k === "dog" ? "dog" : "c:" + k) && x.status === "План"); ex.forEach(x => x._skip = 1); const keep = S.payments; S.payments = keep.filter(x => !x._skip); gsOpen(GS.proj, k); S.payments = keep; ex.forEach(x => delete x._skip); }
     else if(d.gsmake){ gsMake(gsb); return; }
     render(true); return; }
   const go = e.target.closest("[data-go]");
