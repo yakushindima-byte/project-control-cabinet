@@ -573,6 +573,7 @@ function compute(S) {
     o.obj = blank(p.proj) ? "Общие расходы компании" : objOf(p.proj);
     if (p.status === "Отменено") o.ctrl = "Отменено";
     else if (p.status === "Оплачено") o.ctrl = j === null ? "Укажите дату" : (p.type === "Расход" && !blank(p.proj) && blank(p.art) ? "Укажите статью" : "Оплачено");
+    else if (j !== null) o.ctrl = "Отметьте оплату";
     else o.ctrl = a === null ? "Укажите срок" : a < rep ? "Просрочено" : a - rep <= hz ? "Скоро срок" : "Ожидается";
     if (p.status === "Отменено") o.dds = null;
     else if (p.status === "Оплачено") o.dds = j === null ? a : j;
@@ -855,7 +856,7 @@ const MON = ["Янв","Фев","Мар","Апр","Май","Июн","Июл","А�
 
 const ST = {
   g:["В норме","Оплачено","Получено","Готово","В срок","В бюджете","Экономия","Активный","Согласовано","Брать"],
-  w:["Внимание","Скоро срок","Впритык","Отставание","Укажите дату","Укажите срок","Нет связи с работой","Работа не найдена","Сдано с опозданием","Срочно направить","Ждёт согласования","Ждёт замены","Замена не найдена","Пограничный","Укажите статью"],
+  w:["Внимание","Скоро срок","Впритык","Отставание","Укажите дату","Отметьте оплату","Укажите срок","Нет связи с работой","Работа не найдена","Сдано с опозданием","Срочно направить","Ждёт согласования","Ждёт замены","Замена не найдена","Пограничный","Укажите статью"],
   b:["Риск","Просрочено","Срыв монтажа","Задержка","Перерасход","Риск поставки","Старт сорван","Отказ","Ответ просрочен","Риск для монтажа","Отказ в замене","Дубль статьи","Убыточно","Не выгодно"],
   i:["Ожидается","В работе","Ждём ответа"],
 };
@@ -1248,7 +1249,7 @@ V.payments = () => {
     if(v && !o.some(x => x[0]===v)) o.push([v, v]);
     return `<select data-ui="f" data-id="paymentsart" aria-label="Статья затрат"><option value="">Статья: все</option>${o.map(([k, t]) => `<option value="${esc(k)}"${k===v?" selected":""}>${esc(t)}</option>`).join("")}</select>`; })();
   const narrowed = F.paymentsart || F.paymentskind || F.paymentstype || F.paymentsctrl;
-  return paySvod() + projFilter("payments", selFilter("payments","type","Тип",["Поступление","Расход"]) + artSel + selFilter("payments","kind","Вид",[...KINDS,"Не указан"]) + selFilter("payments","ctrl","Контроль",["Просрочено","Скоро срок","Ожидается","Оплачено","Укажите дату","Укажите статью","Отменено"])) +
+  return paySvod() + projFilter("payments", selFilter("payments","type","Тип",["Поступление","Расход"]) + artSel + selFilter("payments","kind","Вид",[...KINDS,"Не указан"]) + selFilter("payments","ctrl","Контроль",["Просрочено","Скоро срок","Ожидается","Оплачено","Отметьте оплату","Укажите дату","Укажите статью","Отменено"])) +
     `<p class="note" style="margin:-2px 2px 8px">По фильтру: поступления <b class="pos">${rub(inc)}</b> · расходы <b class="neg">${rub(out)}</b>.${narrowed ? ` <button type="button" class="btn sm ghost" data-pf="">Сбросить фильтры</button>` : ""} Без проекта — общие расходы компании (аренда, зарплата АУП).</p>` +
     table({id:"payments", mob:["date","what","amt","ctrl"], mobSub:"proj", arr:"payments", rows:S.payments, cols, filter:f, sums:["amt"], add:1, del:1});
 };
@@ -2155,13 +2156,17 @@ document.addEventListener("change", e => {
     const tw = el.closest("[data-tw]"); if(tw) ui.pin[tw.dataset.tw] = row._id;      // строка, с которой работают, не пропадает из-за фильтра или сортировки
     const ops = [{t:"set", a:el.dataset.a, id:row._id, k:el.dataset.k, v: v===""?null:v}];
     if(t==="combo" && v && el.getAttribute("list")==="dl-contr" && !S.lists.contr.includes(v)){ S.lists.contr.push(v); ops.push({t:"list", l:"contr", v}); send(ops); return afterEdit("Контрагент «"+v+"» добавлен в справочник"); }
+    let autoPaid = 0;
+    // фактическая дата у плановой оплаты = оплата состоялась: статус «Оплачено» ставится сам
+    if(el.dataset.a==="payments" && el.dataset.k==="fdate" && v && row.status==="План"){ row.status = "Оплачено"; ops.push({t:"set", a:"payments", id:row._id, k:"status", v:"Оплачено"}); autoPaid = 1; }
     // платёж по договору на несколько объектов разбит на части — срок, статус и дата оплаты меняются у всех частей сразу
     if(el.dataset.a==="payments" && row.grp && ["date","status","fdate"].includes(el.dataset.k)){
       const sib = S.payments.filter(x => x !== row && x.grp === row.grp);
-      sib.forEach(x => { if(v===""||v===null) delete x[el.dataset.k]; else x[el.dataset.k] = v; ops.push({t:"set", a:"payments", id:x._id, k:el.dataset.k, v: v===""?null:v}); });
+      sib.forEach(x => { if(v===""||v===null) delete x[el.dataset.k]; else x[el.dataset.k] = v; ops.push({t:"set", a:"payments", id:x._id, k:el.dataset.k, v: v===""?null:v});
+        if(autoPaid && x.status==="План"){ x.status = "Оплачено"; ops.push({t:"set", a:"payments", id:x._id, k:"status", v:"Оплачено"}); } });
       if(sib.length){ send(ops); return afterEdit(`Изменено во всех частях платежа по объектам: ${sib.length + 1}`); }
     }
-    send(ops); return afterEdit();
+    send(ops); return afterEdit(autoPaid ? "Указана фактическая дата — статус «Оплачено»" : undefined);
   }
   if(el.dataset.kp){ const v = parseVal(el.dataset.t, el.value); S.kp[el.dataset.kp] = (el.dataset.t==="money"&&v==="") ? "" : v; send([{t:"obj",o:"kp",k:el.dataset.kp,v:S.kp[el.dataset.kp]}]); return afterEdit(); }
   if(el.dataset.st){ const k = el.dataset.st; S.settings[k] = parseVal(el.dataset.t, el.value); send([{t:"obj",o:"settings",k,v:S.settings[k]}]); return afterEdit(); }
